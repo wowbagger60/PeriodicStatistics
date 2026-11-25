@@ -11,7 +11,7 @@ class PeriodicStatistics extends IPSModuleStrict
     private const LOCK_TIMEOUT = 30000;
     private const ALLTIME = 'Alltime';
     private const ARCHIVE_PROGRESS_FIELDS = ['processed', 'cursor', 'periods', 'next', 'newest', 'archiveSeen'];
-    private const TIME_WINDOW_ID_PATTERN = '/^tw_[0-9a-f]{12}$/';
+    private const TIME_WINDOW_ID_PATTERN = '/^[A-Za-z0-9_]{6,40}$/';
     private const INDIVIDUAL_IDENT_PATTERN = '/^(\d+)_(.+)_(min|max|avga|avgt|delta|integral|mintime|maxtime)$/';
     // Metric => [config column, caption]; timestamps follow their extreme.
     private const INDIVIDUAL_METRICS = [
@@ -47,7 +47,7 @@ class PeriodicStatistics extends IPSModuleStrict
         $this->RegisterAttributeString('ArchiveJobs', '{}');
         $this->RegisterAttributeString('ArchiveQueue', '[]');
         $this->RegisterAttributeString('GeneratedNames', '{}');
-        $this->RegisterAttributeString('TimeWindowIDs', '[]');
+        $this->RegisterAttributeString('TimeWindowExtraIDs', '{}');
     }
 
     public function ApplyChanges(): void
@@ -63,9 +63,52 @@ class PeriodicStatistics extends IPSModuleStrict
         $this->Initialize(true);
     }
 
+    // Writes the resolved time window IDs into the configuration, so rows that shared or lacked
+    // an ID keep their statistics even if their order changes later.
+    public function Migrate(string $JSONData): string
+    {
+        parent::Migrate($JSONData);
+        $data = json_decode($JSONData, true);
+        $rows = json_decode((string) ($data['configuration']['TimeWindows'] ?? ''), true);
+        if (!is_array($data) || !is_array($rows)) {
+            return '';
+        }
+        $extra = json_decode((string) ($data['attributes']['TimeWindowExtraIDs'] ?? ''), true);
+        $extra = is_array($extra) ? $extra : [];
+        $ids = $this->ResolveTimeWindowIDs($rows, $extra);
+        $changed = false;
+        foreach ($rows as $index => &$row) {
+            if (($row['ID'] ?? '') !== $ids[$index]) {
+                $row['ID'] = $ids[$index];
+                $changed = true;
+            }
+        }
+        unset($row);
+        if (!$changed) {
+            return '';
+        }
+        $data['configuration']['TimeWindows'] = json_encode($rows);
+        return json_encode($data);
+    }
+
     public function GetConfigurationForm(): string
     {
         $form = json_decode(file_get_contents(__DIR__ . '/form.json'), true);
+
+        // Every added time window gets its own ID. Symcon 9.1 generates one per row; older
+        // versions get a fresh one per form, and rows added together are told apart on applying.
+        foreach ($form['elements'] as $index => $element) {
+            if (($element['name'] ?? '') !== 'TimeWindows') {
+                continue;
+            }
+            foreach ($form['elements'][$index]['columns'] as $column => $definition) {
+                if ($definition['name'] === 'ID') {
+                    $form['elements'][$index]['columns'][$column]['add'] = version_compare(IPS_GetKernelVersion(), '9.1', '>=')
+                        ? ['strategy' => 'random-string', 'length' => 12]
+                        : $this->CreateTimeWindowID();
+                }
+            }
+        }
 
         // Shows the effect of the saved configuration; unsaved changes count after applying.
         foreach ($form['elements'] as $index => $element) {
@@ -449,9 +492,7 @@ class PeriodicStatistics extends IPSModuleStrict
 
     private function Initialize(bool $abortJobs): void
     {
-        if ($this->EnsureTimeWindowIDs()) {
-            return; // The configuration was rewritten and is applied again.
-        }
+        $this->PruneTimeWindowExtraIDs();
         if ($abortJobs) {
             $this->WithLock(function (): void {
                 $this->AbortArchiveJobs('Configuration was applied during archive processing.');
@@ -1025,8 +1066,9 @@ class PeriodicStatistics extends IPSModuleStrict
             return [];
         }
 
+        $ids = $this->GetTimeWindowIDs($rows);
         $periods = [];
-        foreach ($rows as $row) {
+        foreach ($rows as $index => $row) {
             $date = $row['Start'] ?? [];
             if (is_string($date)) {
                 $decoded = json_decode($date, true);
@@ -1034,11 +1076,9 @@ class PeriodicStatistics extends IPSModuleStrict
             }
 
             // Statistics are keyed by the stable window ID, so renaming keeps them.
-            // A new row uses its name until EnsureTimeWindowIDs assigns an ID.
             $name = trim((string) ($row['Name'] ?? ''));
-            $id = (string) ($row['ID'] ?? '');
             $periods[] = [
-                'key'        => preg_match(self::TIME_WINDOW_ID_PATTERN, $id) === 1 ? $id : $name,
+                'key'        => $ids[$index],
                 'name'       => $name,
                 'kind'       => 'custom',
                 'type'       => strtolower((string) ($row['Unit'] ?? '')),
@@ -1059,6 +1099,7 @@ class PeriodicStatistics extends IPSModuleStrict
     {
         $window = function (string $name, int $day, int $duration, string $unit): array {
             return [
+                'ID' => $this->CreateTimeWindowID(),
                 'Name' => $this->Translate($name),
                 'Start' => json_encode(['year' => 1970, 'month' => 1, 'day' => $day]),
                 'Duration' => $duration,
@@ -1076,57 +1117,58 @@ class PeriodicStatistics extends IPSModuleStrict
         ];
     }
 
-    // Gives every time window a unique, immutable ID. Returns true if the configuration was rewritten.
-    // A row that lost its ID gets back the previous ID of the window with the same name, so a
-    // dropped ID column cannot discard statistics and individual variables.
-    private function EnsureTimeWindowIDs(): bool
+    private function CreateTimeWindowID(): string
+    {
+        return 'tw_' . bin2hex(random_bytes(6));
+    }
+
+    // Returns the immutable ID of every time window row. A row normally carries its own ID. A row
+    // without one, or repeating an earlier row's ID (rows added in one form before Symcon 9.1), gets
+    // an extra ID kept per original ID and occurrence, so its statistics survive renaming.
+    private function ResolveTimeWindowIDs(array $rows, array &$extra): array
+    {
+        $ids = [];
+        $seen = [];
+        foreach ($rows as $index => $row) {
+            $id = (string) ($row['ID'] ?? '');
+            $occurrence = $seen[$id] ?? 0;
+            $seen[$id] = $occurrence + 1;
+            if ($occurrence === 0 && preg_match(self::TIME_WINDOW_ID_PATTERN, $id) === 1) {
+                $ids[$index] = $id;
+                continue;
+            }
+            $key = $id . '#' . $occurrence;
+            $extra[$key] ??= $this->CreateTimeWindowID();
+            $ids[$index] = $extra[$key];
+        }
+        return $ids;
+    }
+
+    private function GetTimeWindowIDs(array $rows): array
+    {
+        $extra = $this->ReadTimeWindowExtraIDs();
+        $before = $extra;
+        $ids = $this->ResolveTimeWindowIDs($rows, $extra);
+        if ($extra !== $before) {
+            $this->WriteAttributeString('TimeWindowExtraIDs', json_encode($extra));
+        }
+        return $ids;
+    }
+
+    // Drops extra IDs of rows that no longer exist.
+    private function PruneTimeWindowExtraIDs(): void
     {
         $rows = json_decode($this->ReadPropertyString('TimeWindows'), true);
-        if (!is_array($rows)) {
-            return false;
-        }
+        $rows = is_array($rows) ? $rows : [];
+        $ids = array_flip($this->GetTimeWindowIDs($rows));
+        $extra = array_filter($this->ReadTimeWindowExtraIDs(), static fn($id) => isset($ids[$id]));
+        $this->WriteAttributeString('TimeWindowExtraIDs', json_encode($extra));
+    }
 
-        $previous = json_decode($this->ReadAttributeString('TimeWindowIDs'), true);
-        $previous = is_array($previous) ? $previous : [];
-        $used = [];
-        foreach ($rows as $row) {
-            $id = (string) ($row['ID'] ?? '');
-            if (preg_match(self::TIME_WINDOW_ID_PATTERN, $id) === 1) {
-                $used[$id] = ($used[$id] ?? 0) + 1;
-            }
-        }
-
-        $seen = [];
-        $changed = false;
-        foreach ($rows as &$row) {
-            $id = (string) ($row['ID'] ?? '');
-            if (preg_match(self::TIME_WINDOW_ID_PATTERN, $id) !== 1 || isset($seen[$id])) {
-                $id = '';
-                foreach ($previous as $known) {
-                    if ($known['name'] === trim((string) ($row['Name'] ?? '')) && !isset($used[$known['id']]) && !isset($seen[$known['id']])) {
-                        $id = $known['id'];
-                        break;
-                    }
-                }
-                $row['ID'] = $id !== '' ? $id : 'tw_' . bin2hex(random_bytes(6));
-                $id = $row['ID'];
-                $changed = true;
-            }
-            $seen[$id] = true;
-        }
-        unset($row);
-
-        $this->WriteAttributeString('TimeWindowIDs', json_encode(array_map(static fn($row) => [
-            'id' => $row['ID'], 'name' => trim((string) ($row['Name'] ?? ''))
-        ], $rows), JSON_UNESCAPED_UNICODE));
-        if (!$changed) {
-            return false;
-        }
-
-        $this->SendDebug('TimeWindows', 'Assigned missing time window IDs.', 0);
-        IPS_SetProperty($this->InstanceID, 'TimeWindows', json_encode($rows));
-        IPS_ApplyChanges($this->InstanceID);
-        return true;
+    private function ReadTimeWindowExtraIDs(): array
+    {
+        $extra = json_decode($this->ReadAttributeString('TimeWindowExtraIDs'), true);
+        return is_array($extra) ? $extra : [];
     }
 
     private function IsValidPeriodDefinition(array $period): bool
@@ -1202,13 +1244,9 @@ class PeriodicStatistics extends IPSModuleStrict
                 $this->UnregisterVariable($ident);
                 $objectID = false;
             }
+            // Repeated calls only update the default presentation; a custom presentation stays with the user.
+            $this->MaintainVariable($ident, $name, $target['type'], $this->GetIndividualPresentation($target), $target['position'], true);
             if ($objectID === false) {
-                if ($target['type'] === VARIABLETYPE_FLOAT) {
-                    $this->RegisterVariableFloat($ident, $name, '', $target['position']);
-                } else {
-                    $this->RegisterVariableInteger($ident, $name, '', $target['position']);
-                }
-                $this->ApplyIndividualPresentation($target, $this->GetIDForIdent($ident));
                 $generatedNames[$ident] = $name;
             } elseif (($generatedNames[$ident] ?? IPS_GetName($objectID)) === IPS_GetName($objectID)) {
                 // Follow renamed sources and periods, unless the user renamed the variable.
@@ -1278,18 +1316,15 @@ class PeriodicStatistics extends IPSModuleStrict
         return $targets;
     }
 
-    // Copies the source presentation to a new individual variable; timestamps show date and time.
+    // Default presentation of an individual variable: that of its source; timestamps show date and time.
     // The integral has a different unit (value × hours) and stays without presentation.
-    private function ApplyIndividualPresentation(array $target, int $objectID): void
+    private function GetIndividualPresentation(array $target)
     {
         if (in_array($target['metric'], ['mintime', 'maxtime'], true)) {
-            if (IPS_VariableProfileExists('~UnixTimestamp')) {
-                IPS_SetVariableCustomProfile($objectID, '~UnixTimestamp');
-            }
-            return;
+            return '~UnixTimestamp';
         }
         if ($target['metric'] === 'integral') {
-            return;
+            return '';
         }
 
         $source = IPS_GetVariable($target['variable']);
@@ -1299,8 +1334,7 @@ class PeriodicStatistics extends IPSModuleStrict
                 $presentation = json_decode($presentation, true);
             }
             if (is_array($presentation) && count($presentation) > 0) {
-                IPS_SetVariableCustomPresentation($objectID, $presentation);
-                return;
+                return $presentation;
             }
         }
         foreach (['VariableCustomProfile', 'VariableProfile'] as $field) {
@@ -1308,10 +1342,10 @@ class PeriodicStatistics extends IPSModuleStrict
             // A profile only fits a variable of its own type, e.g. not an integer profile on a float average.
             if ($profile !== '' && IPS_VariableProfileExists($profile)
                 && IPS_GetVariableProfile($profile)['ProfileType'] === $target['type']) {
-                IPS_SetVariableCustomProfile($objectID, $profile);
-                return;
+                return $profile;
             }
         }
+        return '';
     }
 
     private function RegisterVariableWatches(array $variableIDs): void

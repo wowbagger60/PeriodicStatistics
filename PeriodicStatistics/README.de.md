@@ -116,8 +116,10 @@ aktuelle Anzahl.
   Datum/Zeit-Variable an.
 - Durchschnitte und Integral sind immer Float; Minimum, Maximum und Differenz
   haben den Typ der Quelle.
-- Neue Variablen übernehmen die Darstellung ihrer Quellvariable, ausser das
-  Integral, dessen Einheit abweicht. Zeitpunkte verwenden `~UnixTimestamp`.
+- Die Variablen übernehmen die Darstellung ihrer Quellvariable als
+  Standarddarstellung, ausser das Integral, dessen Einheit abweicht. Zeitpunkte
+  verwenden `~UnixTimestamp`. Eine selbst gesetzte Darstellung wird nie
+  verändert.
 - Idents lauten `<Quell-ID>_<Periode>_<Wert>`, bei Zeitfenstern mit der
   unveränderlichen ID. Das Umbenennen einer Quelle oder eines Zeitfensters
   benennt generierte Namen mit um, lässt selbst geänderte Namen aber unberührt.
@@ -204,5 +206,12 @@ Dieses Modul ist kostenlos. Schenkungen als Unterstützung für den Autor werden
 gerne angenommen: PayPal an ueli.schweizer@cassanis.fr
 
 ## 10. Änderungen
+
+**1.0 Build 2:**
+
+- Einzelvariablen erhalten die Darstellung ihrer Quelle als
+  Standarddarstellung; eine benutzerdefinierte Darstellung bleibt unberührt.
+- IDs von Zeitfenstern werden vergeben, ohne die Konfiguration erneut zu
+  übernehmen.
 
 **1.0 Build 1:** Erstveröffentlichung.

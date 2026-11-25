@@ -111,8 +111,9 @@ current total.
   extreme.
 - Averages and the integral are always floats; minimum, maximum and difference
   have the type of the source.
-- New variables take over the presentation of their source variable, except the
-  integral, whose unit differs. Timestamps use `~UnixTimestamp`.
+- The variables take over the presentation of their source variable as their
+  default presentation, except the integral, whose unit differs. Timestamps use
+  `~UnixTimestamp`. A presentation you set yourself is never changed.
 - Idents are `<sourceID>_<period>_<value>`, using the immutable ID for time
   windows. Renaming a source or time window renames generated names, but leaves
   names you changed yourself untouched.
@@ -196,5 +197,11 @@ This module is free of charge. Donations to support the author are gratefully
 accepted: PayPal to ueli.schweizer@cassanis.fr
 
 ## 10. Changelog
+
+**1.0 Build 2:**
+
+- Individual variables receive the presentation of their source as default
+  presentation; a custom presentation stays untouched.
+- Time window IDs are assigned without reapplying the configuration.
 
 **1.0 Build 1:** Initial release.
