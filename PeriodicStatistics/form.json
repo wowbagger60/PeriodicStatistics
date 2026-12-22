@@ -79,6 +79,16 @@
                     }
                 },
                 {
+                    "name": "IntegralFactor",
+                    "caption": "Factor for integral",
+                    "width": "160px",
+                    "add": 1,
+                    "edit": {
+                        "type": "NumberSpinner",
+                        "digits": 6
+                    }
+                },
+                {
                     "name": "Timestamps",
                     "caption": "Timestamps",
                     "width": "130px",
@@ -127,6 +137,12 @@
                     "type": "CheckBox",
                     "name": "Integral",
                     "caption": "Integral"
+                },
+                {
+                    "type": "NumberSpinner",
+                    "name": "IntegralFactor",
+                    "caption": "Factor for integral",
+                    "digits": 6
                 },
                 {
                     "type": "CheckBox",

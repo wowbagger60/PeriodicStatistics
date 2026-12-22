@@ -83,7 +83,7 @@ gespeichert.
 | `avgArithmetic` | Durchschnitt (arithmetisch) | Mittelwert der Wertänderungen in der Periode |
 | `avgTimeWeighted` | Durchschnitt (zeitgewichtet) | Jeder Wert gewichtet mit der Dauer, während der er galt |
 | `delta` | Differenz | Zunahme eines Zählerstands in der Periode |
-| `integral` | Integral | Fläche unter der Kurve in Wert × Stunden |
+| `integral` | Integral | Fläche unter der Kurve in Wert × Stunden, multipliziert mit dem Faktor der Quelle |
 
 Nicht jeder Wert ist für jede Variable sinnvoll:
 
@@ -103,6 +103,14 @@ Nicht jeder Wert ist für jede Variable sinnvoll:
 - **Integral:** gedacht für Raten, etwa Leistung in W (Integral in Wh),
   Durchfluss in l/h (Integral in l) oder Regenrate in mm/h (Integral in mm). Für
   andere Variablen, etwa die Temperatur, hat es keine sinnvolle Bedeutung.
+
+«Faktor für Integral» rechnet das Integral einer Quellvariable in eine andere
+Einheit um, z. B. 0,001 für kWh statt Wh aus einer Leistung in W. Standard ist 1;
+0 ist nicht erlaubt. Der Faktor gilt für die JSON-Variable, die Einzelvariablen
+und die Funktionen, in allen Zeitfenstern und Gesamt. Er wirkt nur auf die
+Ausgabe: Nach einer Änderung werden die aktuellen Werte sofort neu ausgegeben,
+ohne Neuberechnung. Bereits archivierte Werte des Integrals werden nicht
+umgerechnet.
 
 ## 5. Einzelvariablen
 
@@ -206,6 +214,11 @@ Dieses Modul ist kostenlos. Schenkungen als Unterstützung für den Autor werden
 gerne angenommen: PayPal an ueli.schweizer@cassanis.fr
 
 ## 10. Änderungen
+
+**1.0 Build 3:**
+
+- Neue Einstellung «Faktor für Integral» pro Quellvariable, z. B. für kWh statt
+  Wh.
 
 **1.0 Build 2:**
 

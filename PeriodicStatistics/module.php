@@ -63,32 +63,45 @@ class PeriodicStatistics extends IPSModuleStrict
         $this->Initialize(true);
     }
 
-    // Writes the resolved time window IDs into the configuration, so rows that shared or lacked
-    // an ID keep their statistics even if their order changes later.
+    // Completes configurations of earlier builds on startup and after module updates.
     public function Migrate(string $JSONData): string
     {
         parent::Migrate($JSONData);
         $data = json_decode($JSONData, true);
-        $rows = json_decode((string) ($data['configuration']['TimeWindows'] ?? ''), true);
-        if (!is_array($data) || !is_array($rows)) {
+        if (!is_array($data)) {
             return '';
         }
-        $extra = json_decode((string) ($data['attributes']['TimeWindowExtraIDs'] ?? ''), true);
-        $extra = is_array($extra) ? $extra : [];
-        $ids = $this->ResolveTimeWindowIDs($rows, $extra);
         $changed = false;
-        foreach ($rows as $index => &$row) {
-            if (($row['ID'] ?? '') !== $ids[$index]) {
-                $row['ID'] = $ids[$index];
-                $changed = true;
+
+        // Resolved time window IDs become part of the configuration, so rows that shared or lacked
+        // an ID keep their statistics even if their order changes later.
+        $rows = json_decode((string) ($data['configuration']['TimeWindows'] ?? ''), true);
+        if (is_array($rows)) {
+            $extra = json_decode((string) ($data['attributes']['TimeWindowExtraIDs'] ?? ''), true);
+            $extra = is_array($extra) ? $extra : [];
+            $ids = $this->ResolveTimeWindowIDs($rows, $extra);
+            foreach ($rows as $index => $row) {
+                if (($row['ID'] ?? '') !== $ids[$index]) {
+                    $rows[$index]['ID'] = $ids[$index];
+                    $changed = true;
+                }
             }
+            $data['configuration']['TimeWindows'] = json_encode($rows);
         }
-        unset($row);
-        if (!$changed) {
-            return '';
+
+        // Rows without a factor would otherwise appear without a value in the configuration form.
+        $rows = json_decode((string) ($data['configuration']['Variables'] ?? ''), true);
+        if (is_array($rows)) {
+            foreach ($rows as $index => $row) {
+                if (!isset($row['IntegralFactor'])) {
+                    $rows[$index]['IntegralFactor'] = 1;
+                    $changed = true;
+                }
+            }
+            $data['configuration']['Variables'] = json_encode($rows);
         }
-        $data['configuration']['TimeWindows'] = json_encode($rows);
-        return json_encode($data);
+
+        return $changed ? json_encode($data) : '';
     }
 
     public function GetConfigurationForm(): string
@@ -176,14 +189,14 @@ class PeriodicStatistics extends IPSModuleStrict
         if ($VariableID !== 0) {
             $this->EnsureValidSourceVariable($VariableID);
             return isset($state[(string) $VariableID])
-                ? $this->CreatePublicData($state[(string) $VariableID])
+                ? $this->CreatePublicData($VariableID, $state[(string) $VariableID])
                 : [];
         }
 
         $result = [];
         foreach ($this->GetConfiguredVariableIDs() as $variableID) {
             if (isset($state[(string) $variableID])) {
-                $result[$variableID] = $this->CreatePublicData($state[(string) $variableID]);
+                $result[$variableID] = $this->CreatePublicData($variableID, $state[(string) $variableID]);
             }
         }
         return $result;
@@ -201,7 +214,7 @@ class PeriodicStatistics extends IPSModuleStrict
             if (!isset($state[(string) $variableID])) {
                 continue;
             }
-            $data = $this->CreatePublicData($state[(string) $variableID]);
+            $data = $this->CreatePublicData($variableID, $state[(string) $variableID]);
             if ($PeriodName !== '') {
                 foreach ($data as $name => $periodData) {
                     if (strcasecmp((string) $name, $PeriodName) === 0) {
@@ -966,6 +979,10 @@ class PeriodicStatistics extends IPSModuleStrict
             }
             $seenVariables[$variableID] = true;
 
+            if ($this->ParseIntegralFactor($row) === null) {
+                return $this->CreateError('The factor for the integral must be a number other than 0.', true);
+            }
+
             if ($variableID <= 0 || !IPS_VariableExists($variableID)) {
                 $missing = true;
                 continue;
@@ -1017,6 +1034,23 @@ class PeriodicStatistics extends IPSModuleStrict
     {
         $variables = json_decode($this->ReadPropertyString('Variables'), true);
         return is_array($variables) ? $variables : [];
+    }
+
+    // Returns null for an invalid factor. Configurations without a factor use 1.
+    private function ParseIntegralFactor(array $row): ?float
+    {
+        $factor = $row['IntegralFactor'] ?? 1;
+        return is_numeric($factor) && is_finite((float) $factor) && (float) $factor !== 0.0 ? (float) $factor : null;
+    }
+
+    private function GetIntegralFactor(int $variableID): float
+    {
+        foreach ($this->GetConfiguredVariables() as $row) {
+            if ((int) ($row['Variable'] ?? 0) === $variableID) {
+                return $this->ParseIntegralFactor($row) ?? 1.0;
+            }
+        }
+        return 1.0;
     }
 
     private function GetConfiguredVariableIDs(): array
@@ -1723,7 +1757,7 @@ class PeriodicStatistics extends IPSModuleStrict
 
         $public = [
             'VariableID' => $variableID,
-            'Data' => $this->CreatePublicData($variableState)
+            'Data' => $this->CreatePublicData($variableID, $variableState)
         ];
         $json = json_encode($public, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);
         $this->SetValue($ident, $json);
@@ -1734,13 +1768,14 @@ class PeriodicStatistics extends IPSModuleStrict
     // Writes only changed values; empty statistics leave the variable untouched.
     private function PublishIndividualVariables(int $variableID, array $variableState): void
     {
+        $factor = $this->GetIntegralFactor($variableID);
         foreach ($this->GetIndividualTargets($variableID) as $ident => $target) {
             $entry = $variableState['periods'][$target['periodKey']] ?? null;
             $objectID = @$this->GetIDForIdent($ident);
             if ($entry === null || $objectID === false) {
                 continue;
             }
-            $values = $this->CalculateValues($entry);
+            $values = $this->CalculateValues($entry, $factor);
             switch ($target['metric']) {
                 case 'mintime':
                     $value = $entry['min']['timestamp'] ?? null;
@@ -1765,8 +1800,9 @@ class PeriodicStatistics extends IPSModuleStrict
         }
     }
 
-    private function CreatePublicData(array $variableState): array
+    private function CreatePublicData(int $variableID, array $variableState): array
     {
+        $factor = $this->GetIntegralFactor($variableID);
         $result = [];
         foreach ($this->GetPeriodDefinitions() as $period) {
             $entry = $variableState['periods'][$period['key']] ?? null;
@@ -1776,13 +1812,14 @@ class PeriodicStatistics extends IPSModuleStrict
             $result[$period['name']] = [
                 'min' => $entry['min'] ?? null,
                 'max' => $entry['max'] ?? null
-            ] + $this->CalculateValues($entry);
+            ] + $this->CalculateValues($entry, $factor);
         }
         return $result;
     }
 
-    // Averages, difference and integral (value × hours) of a period, up to now or its end.
-    private function CalculateValues(array $entry): array
+    // Averages, difference and integral (value × hours × factor) of a period, up to now or its end.
+    // The factor only scales the output; the stored sum stays unscaled, so it can change at any time.
+    private function CalculateValues(array $entry, float $integralFactor): array
     {
         $result = ['avgArithmetic' => null, 'avgTimeWeighted' => null, 'delta' => null, 'integral' => null];
 
@@ -1805,7 +1842,7 @@ class PeriodicStatistics extends IPSModuleStrict
                 $weightedTime += $end - $lastTimestamp;
             }
             $result['avgTimeWeighted'] = $weightedTime > 0 ? $weightedSum / $weightedTime : (float) $timeweighted['lastValue'];
-            $result['integral'] = $weightedSum / 3600;
+            $result['integral'] = $weightedSum / 3600 * $integralFactor;
         }
 
         if (isset($entry['delta'])) {

@@ -71,6 +71,8 @@
             "Avg. arithmetic": "Ø arithmetisch",
             "Avg. time-weighted": "Ø zeitgewichtet",
             "Timestamps": "Zeitpunkte",
+            "Factor for integral": "Faktor für Integral",
+            "The factor for the integral must be a number other than 0.": "Der Faktor für das Integral muss eine Zahl ungleich 0 sein.",
             "All values are always calculated and stored in the JSON variable. Select which values are additionally created as individual variables:": "Alle Werte werden immer berechnet und in der JSON-Variable gespeichert. Wählen Sie, welche Werte zusätzlich als Einzelvariablen angelegt werden:",
             "Times of minimum and maximum": "Zeitpunkte von Minimum und Maximum"
         }

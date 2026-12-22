@@ -79,7 +79,7 @@ variable.
 | `avgArithmetic` | Average (arithmetic) | Mean of the value changes within the period |
 | `avgTimeWeighted` | Average (time-weighted) | Each value weighted by how long it was valid |
 | `delta` | Difference | Increase of a meter reading within the period |
-| `integral` | Integral | Area under the curve in value × hours |
+| `integral` | Integral | Area under the curve in value × hours, multiplied by the factor of the source |
 
 Not every value makes sense for every variable:
 
@@ -98,6 +98,13 @@ Not every value makes sense for every variable:
 - **Integral:** meant for rates, such as power in W (integral in Wh), flow in
   l/h (integral in l) or rain rate in mm/h (integral in mm). For other
   variables, such as temperature, it has no useful meaning.
+
+«Factor for integral» converts the integral of a source variable to another
+unit, e.g. 0.001 for kWh instead of Wh from a power in W. The default is 1; 0 is
+not allowed. The factor applies to the JSON variable, the individual variables
+and the functions, in all time windows and Alltime. It only scales the output:
+after a change, the current values are published immediately, without a rebuild.
+Values of the integral already logged in the archive are not converted.
 
 ## 5. Individual variables
 
@@ -197,6 +204,11 @@ This module is free of charge. Donations to support the author are gratefully
 accepted: PayPal to ueli.schweizer@cassanis.fr
 
 ## 10. Changelog
+
+**1.0 Build 3:**
+
+- New setting «Factor for integral» per source variable, e.g. for kWh instead
+  of Wh.
 
 **1.0 Build 2:**
 
